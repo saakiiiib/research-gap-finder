@@ -108,4 +108,4 @@ Users should keep four honest limitations in mind when interpreting tool outputs
 - **Development branch:** `feat/v0.3-evidence-grounded-gap-finder`
 - **Core code commit:** `76efdd9` (`feat(v0.3.0): evidence-grounded gap detection, pagination, profiles, and 4-tier overlap audit`, 31 files changed)
 - **Reports & verification artifacts commit:** Added in `reports/` and `comparisons/v03-five-topics-*` on the same development branch.
-- **Pull Request:** Opened on GitHub against `main` for your review and approval before any merge.
+- **Pull Request:** [#2 — `feat(v0.3.0): Evidence-grounded gap detection, optional profiles, and 5-topic lead-free PSC verification reports`](https://github.com/saakiiiib/research-gap-finder/pull/2) (opened against `main` for your review and approval before any merge).
