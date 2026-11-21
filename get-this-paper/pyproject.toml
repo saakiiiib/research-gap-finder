@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "get-this-paper"
+version = "0.1.0"
+description = "Legal multi-source Open Access, preprint, institutional-proxy, and author-request paper resolver + curated GitHub ecosystem dataset."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0.0"]
+
+[project.scripts]
+gtp = "get_this_paper.cli:main"
+get-this-paper = "get_this_paper.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

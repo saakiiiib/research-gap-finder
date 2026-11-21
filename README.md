@@ -74,6 +74,7 @@ rgf list
 ```text
 research-gap-finder/
 ├── src/research_gap_finder/   # CLI, academic API clients, PDF/section parsers, 7 gap analyzers, Markdown/JSON renderers
+├── get-this-paper/            # Companion legal OA/preprint/library-access CLI (`gtp`) + curated 55-repo GitHub dataset
 ├── topics/                    # One structured folder per topic (topic.json, papers/, fetched/, reports/)
 ├── comparisons/               # Cross-topic bridge gap reports (`rgf compare`)
 ├── scripts/quick_scan.sh      # Convenience one-liner scanner
@@ -81,8 +82,11 @@ research-gap-finder/
 └── WORKFLOW.md                # Collaborative playbook for hunting and verifying gaps
 ```
 
+See [`get-this-paper/README.md`](get-this-paper/README.md) and [`get-this-paper/data/GITHUB_ECOSYSTEM_GUIDE.md`](get-this-paper/data/GITHUB_ECOSYSTEM_GUIDE.md) for legally resolving paywalled DOIs via Open Access resolvers, preprints, publisher TDM APIs, university proxies, and author requests.
+
 ## Running Tests
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=get-this-paper/src python3 -m unittest discover -s get-this-paper/tests -v
 ```
