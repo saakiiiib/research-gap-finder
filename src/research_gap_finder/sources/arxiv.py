@@ -1,4 +1,4 @@
-"""arXiv zero-API-key Atom feed client with direct PDF URL discovery."""
+"""arXiv zero-API-key Atom feed client with pagination and direct PDF URL discovery."""
 
 from __future__ import annotations
 
@@ -71,6 +71,7 @@ def _parse_atom_entries(xml_bytes: bytes) -> list[Paper]:
                 url=raw_url or f"https://arxiv.org/abs/{arxiv_id}",
                 pdf_url=pdf_url,
                 source="arxiv",
+                doc_type="preprint",
                 abstract=abstract,
                 sections={"abstract": abstract} if abstract else {},
                 concepts=categories[:8],
@@ -85,33 +86,53 @@ def search_arxiv(
     limit: int = 20,
     year_from: int | None = None,
     year_to: int | None = None,
+    doc_types: list[str] | None = None,
+    max_pages: int = 4,
 ) -> list[Paper]:
-    """Search arXiv preprints for a query (no API key required)."""
-    # Fetch slightly more if year filtering is requested
-    fetch_count = min(max(limit * 2 if (year_from or year_to) else limit, 10), 100)
-    params = urllib.parse.urlencode(
-        {
-            "search_query": f"all:{query}",
-            "start": "0",
-            "max_results": str(fetch_count),
-            "sortBy": "relevance",
-            "sortOrder": "descending",
-        }
-    )
-    url = f"https://export.arxiv.org/api/query?{params}"
-    xml_bytes = http_get_bytes(url, timeout=25.0)
-    papers = _parse_atom_entries(xml_bytes)
+    """Search arXiv preprints with start-offset pagination and year filtering."""
+    if limit <= 0:
+        return []
+    if doc_types:
+        lowered = {dt.strip().lower() for dt in doc_types if dt.strip()}
+        if "preprint" not in lowered and "all" not in lowered:
+            return []
 
     filtered: list[Paper] = []
-    for p in papers:
-        if year_from is not None and p.year is not None and p.year < year_from:
-            continue
-        if year_to is not None and p.year is not None and p.year > year_to:
-            continue
-        filtered.append(p)
+    start = 0
+    batch_size = min(max(limit * 2 if (year_from or year_to) else limit, 10), 100)
+
+    for _ in range(max_pages):
         if len(filtered) >= limit:
             break
-    return filtered
+        params = urllib.parse.urlencode(
+            {
+                "search_query": f"all:{query}",
+                "start": str(start),
+                "max_results": str(batch_size),
+                "sortBy": "relevance",
+                "sortOrder": "descending",
+            }
+        )
+        url = f"https://export.arxiv.org/api/query?{params}"
+        xml_bytes = http_get_bytes(url, timeout=25.0)
+        batch = _parse_atom_entries(xml_bytes)
+        if not batch:
+            break
+
+        for p in batch:
+            if year_from is not None and p.year is not None and p.year < year_from:
+                continue
+            if year_to is not None and p.year is not None and p.year > year_to:
+                continue
+            filtered.append(p)
+            if len(filtered) >= limit:
+                break
+
+        if len(batch) < batch_size:
+            break
+        start += len(batch)
+
+    return filtered[:limit]
 
 
 def fetch_arxiv_id(arxiv_id: str) -> Paper | None:

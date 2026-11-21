@@ -137,6 +137,8 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
             shared_preview = ", ".join(shared[:4])
             score = min(92.0, 50.0 + sim * 55.0 + min(len(shared), 8) * 2.5)
             years = sorted({y for y in (pos.paper.year, neg.paper.year) if y is not None})
+            ft_pair = sum(1 for p in (pos.paper, neg.paper) if p.has_full_text)
+            ev_basis = "full_text" if ft_pair == 2 else ("mixed" if ft_pair == 1 else "abstract_only")
             gaps.append(
                 GapItem(
                     gap_id="",
@@ -148,8 +150,10 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
                         f"({shared_preview}; similarity {sim:.2f})."
                     ),
                     severity_score=round(score, 1),
-                    confidence="high" if sim >= 0.40 else "medium",
+                    confidence="high" if (sim >= 0.40 and ft_pair >= 1) else ("medium" if sim >= 0.30 else "low"),
                     facet="Cross-Paper Contradiction",
+                    status="Potentially open" if ft_pair >= 1 else "Unverified",
+                    evidence_basis=ev_basis,
                     paper_count=2,
                     years_spanned=years,
                     evidence=[
@@ -161,7 +165,9 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
                             section=f"{pos.section} [positive claim]",
                             quote=truncate_quote(pos.sentence),
                             source=pos.paper.source,
-                            url=pos.paper.url,
+                            url=pos.paper.resolved_url(),
+                            doi=pos.paper.doi,
+                            evidence_basis="full_text" if pos.paper.has_full_text else "abstract_only",
                         ),
                         EvidenceQuote(
                             paper_id=neg.paper.paper_id,
@@ -171,9 +177,16 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
                             section=f"{neg.section} [negative/null claim]",
                             quote=truncate_quote(neg.sentence),
                             source=neg.paper.source,
-                            url=neg.paper.url,
+                            url=neg.paper.resolved_url(),
+                            doi=neg.paper.doi,
+                            evidence_basis="full_text" if neg.paper.has_full_text else "abstract_only",
                         ),
                     ],
+                    evidence_limitations=(
+                        ["Derived from abstract-only text; verify whether experimental conditions differed between both studies."]
+                        if ft_pair == 0
+                        else ["Verify whether differing materials, datasets, or protocols explain the apparent clash."]
+                    ),
                     suggested_questions=[
                         f"What experimental condition, dataset, or methodological difference explains the conflicting outcomes on {shared_preview} between {pos.paper.short_citation()} and {neg.paper.short_citation()}?"
                     ],
@@ -194,6 +207,7 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
             continue
         seen_papers.add(paper.paper_id)
         score = 68.0 if sec_name in ("discussion", "limitations", "conclusion", "abstract") else 56.0
+        ev_basis = "full_text" if paper.has_full_text else "abstract_only"
         gaps.append(
             GapItem(
                 gap_id="",
@@ -201,8 +215,10 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
                 title=f"Explicit literature conflict noted by {paper.short_citation()}",
                 summary=truncate_quote(sent, 260),
                 severity_score=score,
-                confidence="medium",
+                confidence="medium" if paper.has_full_text else "low",
                 facet="Disputed / Mixed Evidence",
+                status="Potentially open" if paper.has_full_text else "Unverified",
+                evidence_basis=ev_basis,
                 paper_count=1,
                 years_spanned=[paper.year] if paper.year else [],
                 evidence=[
@@ -214,9 +230,12 @@ def analyze_contradictions(papers: list[Paper], max_gaps: int = 10) -> list[GapI
                         section=sec_name,
                         quote=truncate_quote(sent),
                         source=paper.source,
-                        url=paper.url,
+                        url=paper.resolved_url(),
+                        doi=paper.doi,
+                        evidence_basis=ev_basis,
                     )
                 ],
+                evidence_limitations=["Single-paper report of mixed evidence; trace the cited primary studies to verify."],
                 suggested_questions=[
                     f"What moderating variables or study-design differences drive the conflicting evidence highlighted by {paper.short_citation()}?"
                 ],

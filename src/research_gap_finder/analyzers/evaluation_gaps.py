@@ -1,7 +1,8 @@
 """Evaluation, benchmark monoculture, and reproducibility gap auditor.
 
-Carefully scopes deep methodological audits (statistical tests, ablations, failure analysis)
-to full-text papers when available, and flags lower confidence if only abstracts exist.
+Keeps core checks general across academic disciplines while allowing optional
+ResearchProfile domain checks (e.g., physical limits or calibration standards).
+Distinguishes full-text vs abstract-only audits explicitly.
 """
 
 from __future__ import annotations
@@ -11,9 +12,11 @@ from collections import Counter
 from typing import Any
 
 from ..models import CoverageMatrix, GapItem, Paper
+from ..normalize import normalize_scientific_text
+from ..profiles import ResearchProfile
 
+# General, discipline-agnostic rigor patterns (domain-specific checks belong in profiles)
 _RIGOR_PATTERNS: dict[str, tuple[str, re.Pattern[str], bool]] = {
-    # key -> (human label, regex, requires_full_text_for_high_confidence)
     "open_artifacts": (
         "Open Code / Data Availability",
         re.compile(
@@ -54,10 +57,11 @@ _RIGOR_PATTERNS: dict[str, tuple[str, re.Pattern[str], bool]] = {
         True,
     ),
     "external_validation": (
-        "External / Out-of-Distribution / Human Validation",
+        "External / Out-of-Distribution / Empirical Validation",
         re.compile(
             r"\b(?:external\s+validation|out-of-distribution|human\s+evaluation|"
-            r"expert\s+evaluation|prospective\s+validation|multi-center|real-world\s+deployment)\b",
+            r"expert\s+evaluation|prospective\s+validation|multi-center|real-world\s+deployment|"
+            r"empirical\s+validation|experimental\s+(?:validation|calibration|verification))\b",
             re.IGNORECASE,
         ),
         False,
@@ -71,12 +75,22 @@ _RIGOR_PATTERNS: dict[str, tuple[str, re.Pattern[str], bool]] = {
         ),
         True,
     ),
+    "validation_leakage_control": (
+        "Cross-Validation & Out-of-Sample Leakage Control",
+        re.compile(
+            r"\b(?:k-fold|five-fold|ten-fold|cross-validation|hold-?out\s+test|"
+            r"out-of-sample|nested\s+cross-validation|leakage-free|group\s+(?:split|k-fold))\b",
+            re.IGNORECASE,
+        ),
+        True,
+    ),
 }
 
 
 def analyze_evaluation_gaps(
     papers: list[Paper],
     coverage_matrix: CoverageMatrix | None = None,
+    profile: ResearchProfile | None = None,
 ) -> tuple[dict[str, Any], list[GapItem]]:
     """Audit methodological rigor and benchmark diversity across the corpus."""
     if not papers:
@@ -86,39 +100,68 @@ def analyze_evaluation_gaps(
     audit_scope_papers = full_text_papers if len(full_text_papers) >= 3 else papers
     using_full_text = len(full_text_papers) >= 3
 
+    patterns_to_run: dict[str, tuple[str, re.Pattern[str], bool]] = dict(_RIGOR_PATTERNS)
+    if profile and profile.rigor_patterns:
+        for key, spec in profile.rigor_patterns.items():
+            raw_pat = spec.get("pattern")
+            lbl = spec.get("label") or key
+            req_ft = bool(spec.get("requires_full_text", True))
+            if raw_pat:
+                try:
+                    patterns_to_run[key] = (str(lbl), re.compile(str(raw_pat), re.IGNORECASE), req_ft)
+                except re.error:
+                    continue
+
     rates: dict[str, dict[str, Any]] = {}
     gaps: list[GapItem] = []
 
-    for key, (label, pattern, full_text_sensitive) in _RIGOR_PATTERNS.items():
+    for key, (label, pattern, full_text_sensitive) in patterns_to_run.items():
         subset = audit_scope_papers if full_text_sensitive else papers
         hits = 0
         for p in subset:
             non_ref = "\n".join(txt for sec, txt in p.sections.items() if sec != "references")
-            blob = "\n".join([p.title, p.abstract, non_ref])
+            blob = normalize_scientific_text("\n".join([p.title, p.abstract, non_ref]))
             if pattern.search(blob):
                 hits += 1
         total = max(len(subset), 1)
         pct = round(100.0 * hits / total, 1)
+        scope_label = "full_text" if (full_text_sensitive and using_full_text) else (
+            "mixed" if len(full_text_papers) > 0 else "abstract_only"
+        )
         rates[key] = {
             "label": label,
             "present": hits,
             "total_checked": len(subset),
             "percent": pct,
-            "scope": "full_text" if (full_text_sensitive and using_full_text) else "all_papers",
+            "scope": scope_label,
         }
 
-        # Flag genuine deficits when corpus has enough papers to measure
         threshold = 20.0 if (full_text_sensitive and not using_full_text) else 30.0
         if len(subset) >= 4 and pct < threshold:
             scope_note = (
                 f"full-text papers ({hits}/{len(subset)})"
                 if (full_text_sensitive and using_full_text)
-                else f"scanned papers ({hits}/{len(subset)}; abstract-only papers may omit body details)"
+                else f"scanned papers ({hits}/{len(subset)}; abstract-only papers often omit methodological details)"
             )
-            confidence = "high" if (using_full_text or not full_text_sensitive) and len(subset) >= 6 else (
-                "medium" if (using_full_text or not full_text_sensitive) else "low"
+            if (using_full_text or not full_text_sensitive) and len(subset) >= 6:
+                confidence = "high" if using_full_text else "medium"
+                status = "Potentially open"
+            elif using_full_text:
+                confidence = "medium"
+                status = "Potentially open"
+            else:
+                confidence = "low"
+                status = "Unverified"
+
+            severity = round(
+                min(86.0, (100.0 - pct) * 0.65 + (14.0 if using_full_text else 0.0)),
+                1,
             )
-            severity = round(min(86.0, (100.0 - pct) * 0.65 + (14.0 if using_full_text or not full_text_sensitive else 0.0)), 1)
+            limits: list[str] = []
+            if not using_full_text:
+                limits.append(
+                    f"Only {len(full_text_papers)}/{len(papers)} paper(s) have full text parsed; abstracts frequently omit details such as {label.lower()}."
+                )
 
             gaps.append(
                 GapItem(
@@ -132,19 +175,21 @@ def analyze_evaluation_gaps(
                     severity_score=severity,
                     confidence=confidence,
                     facet="Evaluation & Benchmarking",
+                    status=status,
+                    evidence_basis=scope_label,
                     paper_count=len(subset) - hits,
+                    evidence_limitations=limits,
                     suggested_questions=[
-                        f"How do reported state-of-the-art claims in this topic change when evaluated with rigorous {label.lower()}?"
+                        f"How do reported conclusions in this topic hold up when evaluated with rigorous {label.lower()}?"
                     ],
                     verification_steps=[
-                        "Add full PDFs to `papers/` (or re-run with `--download-pdfs`) if this audit relied mainly on abstracts.",
-                        f"Inspect the top 5 cited papers in the topic specifically for {label.lower()}.",
+                        "Inspect full PDFs (or re-run with `--download-pdfs`) if this audit relied mostly on abstracts.",
+                        f"Audit the top 5 cited papers in the topic specifically for {label.lower()}.",
                     ],
                     metadata={"metric": key, "present": hits, "checked": len(subset), "percent": pct},
                 )
             )
 
-    # Check for benchmark / dataset monoculture using CoverageMatrix named datasets
     dataset_monoculture: dict[str, Any] = {}
     if coverage_matrix:
         ds_counts = Counter(
@@ -166,6 +211,7 @@ def analyze_evaluation_gaps(
                 "distinct_datasets": len(ds_counts),
             }
             if share >= 55.0 and top_cnt >= 3:
+                basis = "full_text" if using_full_text else ("mixed" if full_text_papers else "abstract_only")
                 gaps.append(
                     GapItem(
                         gap_id="",
@@ -176,9 +222,12 @@ def analyze_evaluation_gaps(
                             f"references across this corpus ({len(ds_counts)} distinct datasets detected), risking overfitting to a single benchmark."
                         ),
                         severity_score=round(min(85.0, 48.0 + share * 0.4), 1),
-                        confidence="medium",
+                        confidence="medium" if using_full_text else "low",
                         facet="Evaluation & Benchmarking",
+                        status="Potentially open" if using_full_text else "Unverified",
+                        evidence_basis=basis,
                         paper_count=top_cnt,
+                        evidence_limitations=[] if using_full_text else ["Based primarily on abstracts; check body sections for additional datasets."],
                         suggested_questions=[
                             f"Do top methods benchmarked on {top_ds} maintain their ranking on independent, out-of-distribution datasets?"
                         ],
@@ -193,6 +242,7 @@ def analyze_evaluation_gaps(
     audit_summary = {
         "total_papers": len(papers),
         "full_text_papers": len(full_text_papers),
+        "abstract_only_papers": len(papers) - len(full_text_papers),
         "rates": rates,
         "dataset_monoculture": dataset_monoculture,
     }

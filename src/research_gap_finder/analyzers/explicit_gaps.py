@@ -1,7 +1,8 @@
 """Explicit research gap miner: limitations, future work, and field-wide open problems.
 
-Carefully separates genuine unresolved gaps from prior-work motivation statements
-where a paper claims to have solved an earlier limitation.
+Carefully separates genuine unresolved gaps from prior-work motivation statements,
+distinguishes full-text vs abstract-only evidence, and cross-checks older limitations
+against newer papers in the same corpus that explicitly claim to resolve them.
 """
 
 from __future__ import annotations
@@ -10,16 +11,18 @@ import re
 from dataclasses import dataclass
 
 from ..models import EvidenceQuote, GapItem, Paper
+from ..profiles import ResearchProfile
 from .text_utils import (
     build_tfidf_vectors,
     classify_gap_facet,
     cosine_similarity,
     split_sentences,
+    tokenize_content,
     top_shared_terms,
     truncate_quote,
 )
 
-# Phrases indicating the paper claims to SOLVE a prior gap (suppress in Intro/Abstract/Related Work/Methods/Experiments)
+# Phrases indicating the paper claims to SOLVE a prior gap
 _SOLVED_CLAIM_RE = re.compile(
     r"\b(?:"
     r"to\s+(?:address|overcome|bridge|fill|resolve|mitigate|tackle|close)\s+(?:this|these|such|the)\s+"
@@ -29,6 +32,16 @@ _SOLVED_CLAIM_RE = re.compile(
     r"unlike\s+(?:prior|previous|existing|traditional|conventional)\s+(?:work|works|methods?|models?|studies|approaches|graphs?|systems?)|"
     r"(?:partially\s+)?(?:offset(?:ting|s)?|overcom(?:ing|es?)|mitigat(?:ing|es?))\s+(?:this|these|such)\s+limitations?|"
     r"empirically\s+substantiates?\s+our\s+hypothesis"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Resolution claim patterns used to detect when a NEWER paper explicitly addresses an OLDER gap
+_RESOLUTION_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"(?:we|this\s+(?:paper|study|work)|our\s+(?:method|model|framework|approach|system))\s+"
+    r"(?:overcomes?|resolves?|solves?|bridges?|closes?|addresses?|eliminates?|mitigates?|demonstrates?\s+successful)|"
+    r"successfully\s+(?:overcomes?|resolves?|solves?|bridges?|eliminates?|mitigates?|generalizes?|scales?)"
     r")\b",
     re.IGNORECASE,
 )
@@ -106,6 +119,14 @@ class _CandidateSentence:
     authority: float
 
 
+@dataclass
+class _ResolutionClaim:
+    paper: Paper
+    section: str
+    sentence: str
+    tokens: set[str]
+
+
 def _match_count(patterns: list[re.Pattern[str]], text: str) -> int:
     return sum(1 for pat in patterns if pat.search(text))
 
@@ -119,13 +140,11 @@ def _classify_sentence(sentence: str, section: str) -> tuple[str, int] | None:
     fut_hits = _match_count(_FUTURE_WORK_CUES, sentence)
     opn_hits = _match_count(_OPEN_PROBLEM_CUES, sentence)
 
-    # Inside dedicated Limitations or Future Work sections, moderate signals still qualify
     in_lim_sec = section == "limitations"
     in_fut_sec = section == "future_work"
 
     if lim_hits == 0 and fut_hits == 0 and opn_hits == 0:
         if in_lim_sec and len(sentence) >= 50:
-            # Capture substantive statements inside a dedicated Limitations section
             if re.search(r"\b(?:only|assume|however|not|cannot|may|might|could|risk|bias|cost|limit|restrict|depend)\b", sentence, re.IGNORECASE):
                 return ("explicit_limitation", 1)
         if in_fut_sec and len(sentence) >= 50:
@@ -133,14 +152,11 @@ def _classify_sentence(sentence: str, section: str) -> tuple[str, int] | None:
                 return ("future_work", 1)
         return None
 
-    # Suppress solved-motivation or baseline-comparison claims unless self-scoping
     if section not in ("limitations", "future_work"):
         if _SOLVED_CLAIM_RE.search(sentence) and not _SELF_UNRESOLVED_RE.search(sentence):
-            # Allow pure open_problem or explicit future_work endings in abstracts/discussions
             if fut_hits == 0 and not (section == "abstract" and opn_hits > 0 and "we " not in sentence.lower()):
                 return None
 
-    # Prioritize Future Work cues first (often co-occur with limitation words)
     if fut_hits > 0 and (in_fut_sec or fut_hits >= lim_hits):
         return ("future_work", fut_hits + (1 if in_fut_sec else 0))
 
@@ -148,7 +164,6 @@ def _classify_sentence(sentence: str, section: str) -> tuple[str, int] | None:
         return ("open_problem", opn_hits)
 
     if lim_hits > 0:
-        # In early sections without self-scoping, require stronger evidence to avoid noise
         if section in ("introduction", "related_work") and not _SELF_UNRESOLVED_RE.search(sentence):
             if opn_hits > 0:
                 return ("open_problem", opn_hits)
@@ -171,9 +186,71 @@ def _build_research_question(category: str, facet: str, keywords: list[str]) -> 
     return f"How can the recurring limitation concerning {topic_focus} ({facet}) be mitigated without sacrificing core performance or validity?"
 
 
+def _find_later_resolutions(
+    gap_text: str,
+    gap_paper_ids: set[str],
+    latest_gap_year: int | None,
+    resolutions: list[_ResolutionClaim],
+) -> list[dict[str, object]]:
+    """Check whether newer papers in the corpus explicitly claim to address this gap."""
+    if not resolutions or latest_gap_year is None:
+        return []
+    eligible = [
+        r for r in resolutions
+        if r.paper.paper_id not in gap_paper_ids
+        and r.paper.year is not None
+        and r.paper.year > latest_gap_year
+    ]
+    if not eligible:
+        return []
+
+    gap_tokens = set(tokenize_content(gap_text))
+    if len(gap_tokens) < 2:
+        return []
+
+    vecs = build_tfidf_vectors([gap_text] + [r.sentence for r in eligible])
+    gap_vec = vecs[0]
+    matches: list[tuple[float, _ResolutionClaim]] = []
+    seen_pids: set[str] = set()
+
+    for idx, res in enumerate(eligible):
+        shared = gap_tokens & res.tokens
+        if len(shared) < 2:
+            continue
+        sim = cosine_similarity(gap_vec, vecs[idx + 1])
+        if sim >= 0.26:
+            matches.append((sim, res))
+
+    matches.sort(key=lambda x: (x[1].paper.year or 0, x[0]), reverse=True)
+    out: list[dict[str, object]] = []
+    for sim, res in matches:
+        if res.paper.paper_id in seen_pids:
+            continue
+        seen_pids.add(res.paper.paper_id)
+        out.append(
+            {
+                "paper_id": res.paper.paper_id,
+                "citation": res.paper.short_citation(),
+                "title": res.paper.title,
+                "year": res.paper.year,
+                "doi": res.paper.doi,
+                "url": res.paper.resolved_url(),
+                "section": res.section,
+                "quote": truncate_quote(res.sentence, 220),
+                "similarity": round(sim, 3),
+                "evidence_basis": "full_text" if res.paper.has_full_text else "abstract_only",
+            }
+        )
+        if len(out) >= 3:
+            break
+    return out
+
+
 def _cluster_candidates(
     candidates: list[_CandidateSentence],
     category: str,
+    resolutions: list[_ResolutionClaim],
+    extra_facets: dict[str, list[str]] | None = None,
     similarity_threshold: float = 0.24,
 ) -> list[GapItem]:
     """Cluster similar gap sentences across papers into deduplicated GapItems."""
@@ -181,7 +258,6 @@ def _cluster_candidates(
         return []
 
     vectors = build_tfidf_vectors([c.sentence for c in candidates])
-    # Sort so highest-authority / highest-cue sentences seed clusters first
     order = sorted(
         range(len(candidates)),
         key=lambda i: (candidates[i].authority, candidates[i].cue_hits, candidates[i].paper.year or 0),
@@ -207,13 +283,11 @@ def _cluster_candidates(
             clusters.append([idx])
             cluster_reps.append(vec)
 
-    # Convert clusters to ranked GapItems
     items: list[GapItem] = []
     max_year = max((c.paper.year for c in candidates if c.paper.year), default=2026)
 
     for cluster in clusters:
         members = [candidates[i] for i in cluster]
-        # Keep at most 2 best quotes per paper within the same cluster
         per_paper: dict[str, list[_CandidateSentence]] = {}
         for m in members:
             per_paper.setdefault(m.paper.paper_id, []).append(m)
@@ -221,12 +295,18 @@ def _cluster_candidates(
         distinct_papers = len(per_paper)
         years = sorted({m.paper.year for m in members if m.paper.year is not None})
         avg_authority = sum(m.authority for m in members) / len(members)
-        full_text_backing = sum(1 for pid, ms in per_paper.items() if ms[0].paper.has_full_text)
-        latest_year = max(years) if years else max_year
-        recency_bonus = 12.0 if latest_year >= max_year - 1 else (6.0 if latest_year >= max_year - 3 else 0.0)
+        full_text_backing = sum(1 for ms in per_paper.values() if ms[0].paper.has_full_text)
+        latest_year = max(years) if years else None
+
+        ev_basis = (
+            "full_text"
+            if full_text_backing == distinct_papers
+            else ("mixed" if full_text_backing > 0 else "abstract_only")
+        )
+
+        recency_bonus = 12.0 if (latest_year and latest_year >= max_year - 1) else (6.0 if (latest_year and latest_year >= max_year - 3) else 0.0)
         persistence_bonus = 10.0 if len(years) >= 2 and (years[-1] - years[0]) >= 1 else 0.0
 
-        # Composite 0-100 severity score rewarding multi-paper recurrence & high-authority sections
         severity = min(
             98.0,
             24.0
@@ -237,17 +317,52 @@ def _cluster_candidates(
             + (6.0 if full_text_backing > 0 else 0.0),
         )
 
-        if distinct_papers >= 3 or (distinct_papers >= 2 and avg_authority >= 0.8):
+        # Weak-evidence guard: abstract-only single-paper signals cannot be high confidence
+        if full_text_backing >= 2 and (distinct_papers >= 3 or (distinct_papers >= 2 and avg_authority >= 0.8)):
             confidence = "high"
-        elif distinct_papers >= 2 or avg_authority >= 0.85:
+        elif distinct_papers >= 2 or (full_text_backing >= 1 and avg_authority >= 0.85):
             confidence = "medium"
         else:
             confidence = "low"
 
         lead = members[0]
         all_texts = [m.sentence for m in members]
-        facet = classify_gap_facet(" ".join(all_texts))
+        facet = classify_gap_facet(" ".join(all_texts), extra_facets=extra_facets)
         keywords = top_shared_terms(all_texts, limit=4)
+
+        # Cross-check against newer papers claiming to resolve this limitation
+        later_res = _find_later_resolutions(
+            gap_text=" ".join(all_texts[:3]),
+            gap_paper_ids=set(per_paper.keys()),
+            latest_gap_year=latest_year,
+            resolutions=resolutions,
+        )
+
+        limits: list[str] = []
+        if ev_basis == "abstract_only":
+            limits.append("Derived from abstract-only text; verify full papers before concluding this limitation remains unaddressed.")
+        elif ev_basis == "mixed":
+            limits.append(f"Mixed evidence: {full_text_backing}/{distinct_papers} citing paper(s) have full text parsed.")
+        if distinct_papers == 1:
+            limits.append("Supported by a single paper in this sample; confirm whether other studies report the same bottleneck.")
+
+        if len(later_res) >= 2:
+            status = "Already addressed"
+            severity = max(15.0, severity - 35.0)
+            limits.append(
+                f"Potentially superseded: {len(later_res)} newer paper(s) in this corpus explicitly report addressing this issue "
+                f"({', '.join(str(r['citation']) for r in later_res)})."
+            )
+        elif len(later_res) == 1:
+            status = "Partially addressed"
+            severity = max(25.0, severity - 18.0)
+            limits.append(
+                f"Partially addressed by newer work in this corpus: {later_res[0]['citation']} — verify what sub-problem remains."
+            )
+        elif distinct_papers >= 2 and (full_text_backing >= 1 or avg_authority >= 0.75):
+            status = "Potentially open"
+        else:
+            status = "Unverified"
 
         if distinct_papers >= 2:
             kw_label = ", ".join(keywords[:3]) if keywords else facet
@@ -260,13 +375,12 @@ def _cluster_candidates(
             summary = (
                 f"Identified across {distinct_papers} papers"
                 + (f" ({years[0]}-{years[-1]})" if len(years) >= 2 else (f" ({years[0]})" if years else ""))
-                + f". Lead signal: {truncate_quote(lead.sentence, 210)}"
+                + f" [{ev_basis}]. Lead signal: {truncate_quote(lead.sentence, 210)}"
             )
         else:
             title = f"{facet}: {truncate_quote(lead.sentence, 95)}"
             summary = truncate_quote(lead.sentence, 260)
 
-        # Select top distinct-paper evidence quotes (up to 5)
         evidence: list[EvidenceQuote] = []
         ordered_papers = sorted(
             per_paper.values(),
@@ -285,31 +399,47 @@ def _cluster_candidates(
                     section=best.section,
                     quote=truncate_quote(best.sentence),
                     source=p.source,
-                    url=p.url,
+                    url=p.resolved_url(),
+                    doi=p.doi,
+                    evidence_basis="full_text" if p.has_full_text else "abstract_only",
                 )
             )
 
         rq = _build_research_question(category, facet, keywords)
+        check_year = latest_year or max_year
         verify_steps = [
-            f"Check papers published after {latest_year} targeting {', '.join(keywords[:3]) or facet.lower()} to verify the gap remains unclosed.",
-            "Inspect full PDFs of the cited papers to confirm whether the constraint is fundamental or an implementation detail.",
+            f"Check papers published after {check_year} targeting {', '.join(keywords[:3]) or facet.lower()} to verify whether the gap remains unclosed.",
+            "Inspect full PDFs of cited papers to confirm whether the constraint is fundamental or implementation-specific.",
         ]
+        if later_res:
+            verify_steps.insert(
+                0,
+                f"Read newer resolution candidate(s) ({', '.join(str(r['citation']) for r in later_res)}) to verify if this older gap is already solved.",
+            )
 
         items.append(
             GapItem(
-                gap_id="",  # Assigned deterministically by pipeline
+                gap_id="",
                 category=category,
                 title=title,
                 summary=summary,
                 severity_score=round(severity, 1),
                 confidence=confidence,
                 facet=facet,
+                status=status,
+                evidence_basis=ev_basis,
                 paper_count=distinct_papers,
                 years_spanned=years,
                 evidence=evidence,
+                evidence_limitations=limits,
                 suggested_questions=[rq],
                 verification_steps=verify_steps,
-                metadata={"keywords": keywords, "cluster_size": len(members)},
+                metadata={
+                    "keywords": keywords,
+                    "cluster_size": len(members),
+                    "full_text_papers": full_text_backing,
+                    "potential_later_resolutions": later_res,
+                },
             )
         )
 
@@ -317,13 +447,18 @@ def _cluster_candidates(
     return items
 
 
-def analyze_explicit_gaps(papers: list[Paper], max_per_category: int = 12) -> list[GapItem]:
-    """Mine explicit limitations, future work, and field-wide open problems from all papers."""
+def analyze_explicit_gaps(
+    papers: list[Paper],
+    profile: ResearchProfile | None = None,
+    max_per_category: int = 12,
+) -> list[GapItem]:
+    """Mine explicit limitations, future work, and open problems, with newer-paper superseding checks."""
     by_category: dict[str, list[_CandidateSentence]] = {
         "explicit_limitation": [],
         "future_work": [],
         "open_problem": [],
     }
+    resolution_claims: list[_ResolutionClaim] = []
 
     for paper in papers:
         sections = dict(paper.sections)
@@ -335,11 +470,19 @@ def analyze_explicit_gaps(papers: list[Paper], max_per_category: int = 12) -> li
 
         seen_in_paper: set[str] = set()
         for sec_name, sec_text in sections.items():
-            # Critical: never mine References/Bibliography or header author blocks
             if sec_name in ("references", "header"):
                 continue
             authority = _SECTION_AUTHORITY.get(sec_name, 0.45)
             for sent in split_sentences(sec_text):
+                # Track explicit resolution claims for temporal superseding checks
+                if sec_name not in ("limitations", "future_work") and _RESOLUTION_CLAIM_RE.search(sent):
+                    if not _SELF_UNRESOLVED_RE.search(sent):
+                        toks = set(tokenize_content(sent))
+                        if len(toks) >= 3:
+                            resolution_claims.append(
+                                _ResolutionClaim(paper=paper, section=sec_name, sentence=sent, tokens=toks)
+                            )
+
                 norm_key = sent.lower()[:120]
                 if norm_key in seen_in_paper:
                     continue
@@ -359,8 +502,14 @@ def analyze_explicit_gaps(papers: list[Paper], max_per_category: int = 12) -> li
                     )
                 )
 
+    extra_facets = profile.facet_keywords if profile else None
     results: list[GapItem] = []
     for cat in ("explicit_limitation", "future_work", "open_problem"):
-        clustered = _cluster_candidates(by_category[cat], category=cat)
+        clustered = _cluster_candidates(
+            by_category[cat],
+            category=cat,
+            resolutions=resolution_claims,
+            extra_facets=extra_facets,
+        )
         results.extend(clustered[:max_per_category])
     return results

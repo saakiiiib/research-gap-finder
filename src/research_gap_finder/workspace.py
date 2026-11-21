@@ -49,6 +49,9 @@ class Workspace:
     def fetched_papers_path(self, slug: str) -> Path:
         return self.fetched_dir(slug) / "papers.json"
 
+    def search_log_path(self, slug: str) -> Path:
+        return self.fetched_dir(slug) / "search-log.json"
+
     def local_ingested_path(self, slug: str) -> Path:
         return self.fetched_dir(slug) / "local_ingested.json"
 
@@ -64,6 +67,8 @@ class Workspace:
         sources: list[str] | None = None,
         year_from: int | None = None,
         year_to: int | None = None,
+        doc_types: list[str] | None = None,
+        profile: str | None = None,
         custom_methods: list[str] | None = None,
         custom_contexts: list[str] | None = None,
     ) -> TopicConfig:
@@ -71,7 +76,6 @@ class Workspace:
         slug = slugify_topic(slug_or_name)
         display_name = name.strip() if name and name.strip() else slug_or_name.replace("-", " ").title()
 
-        tdir = self.topic_dir(slug)
         for sub in (self.papers_dir(slug), self.fetched_dir(slug), self.reports_dir(slug)):
             sub.mkdir(parents=True, exist_ok=True)
             gitkeep = sub / ".gitkeep"
@@ -95,6 +99,10 @@ class Workspace:
                 config.year_from = year_from
             if year_to is not None:
                 config.year_to = year_to
+            if doc_types:
+                config.doc_types = list(doc_types)
+            if profile is not None:
+                config.profile = profile or None
             if custom_methods:
                 for m in custom_methods:
                     if m not in config.custom_methods:
@@ -112,6 +120,8 @@ class Workspace:
                 sources=list(sources) if sources else ["openalex", "arxiv", "crossref"],
                 year_from=year_from,
                 year_to=year_to,
+                doc_types=list(doc_types or []),
+                profile=profile or None,
                 custom_methods=list(custom_methods or []),
                 custom_contexts=list(custom_contexts or []),
             )
@@ -136,6 +146,24 @@ class Workspace:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(config.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return cfg_path
+
+    def load_search_log(self, slug: str) -> list[dict[str, Any]]:
+        path = self.search_log_path(slug)
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def append_search_log(self, slug: str, records: list[dict[str, Any]], replace: bool = False) -> Path:
+        existing = [] if replace else self.load_search_log(slug)
+        combined = (existing + list(records))[-50:]
+        path = self.search_log_path(slug)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(combined, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return path
 
     def load_fetched_papers(self, slug: str) -> list[Paper]:
         path = self.fetched_papers_path(slug)
