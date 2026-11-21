@@ -1,0 +1,24 @@
+{
+  "slug": "_template",
+  "name": "Example Topic Template",
+  "description": "Copy or initialize via `rgf init <slug>` and customize domain-specific methods/contexts.",
+  "queries": [
+    "your primary academic search query"
+  ],
+  "sources": [
+    "openalex",
+    "arxiv",
+    "crossref"
+  ],
+  "year_from": 2021,
+  "year_to": null,
+  "custom_methods": [
+    "Example Method A",
+    "Example Method B"
+  ],
+  "custom_contexts": [
+    "Example Dataset or Population X",
+    "Example Setting Y"
+  ],
+  "exclude_terms": []
+}
