@@ -1,0 +1,103 @@
+{
+  "candidates": [
+    {
+      "id": "TOPIC-1",
+      "title": "Identifying tin oxidation (self-doping), bulk defects, and interface defects in lead-free tin PSCs via SCAPS-1D AC+DC spectroscopy and ML",
+      "research_question": "Can machine learning trained on multi-modal SCAPS-1D electrical outputs (J-V + C-V + C-f/admittance + impedance) disentangle Sn2+->Sn4+ background self-doping from bulk traps and buried interface traps in tin perovskite solar cells?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps | drift-diffusion | setfos | simsalabim",
+        "Lead-Free Tin PSC: fasni3 | masni3 | ch3nh3sni3 | cssni3 | cssn0.5ge0.5i3 | rbsn0.5ge0.5i3 | tin perovskite | sn-based perovskite | lead-free perovskite",
+        "AC Electrical Diagnostics: impedance spectroscopy | nyquist | admittance spectroscopy | capacitance-frequency | mott-schottky | c-f | c-v | eis",
+        "Inverse/Diagnostic ML: inverse | parameter extraction | defect identification | defect classification | defect diagnosis | invertible neural | normalizing flow | bayesian neural | machine learning | deep learning"
+      ],
+      "queries": [
+        "SCAPS-1D impedance admittance machine learning defect identification perovskite",
+        "Mott-Schottky admittance spectroscopy machine learning defect extraction perovskite solar cell",
+        "impedance spectroscopy machine learning parameter extraction perovskite solar cell",
+        "tin perovskite self-doping defect identification machine learning SCAPS"
+      ]
+    },
+    {
+      "id": "TOPIC-2",
+      "title": "Reducing the simulation-to-experiment gap in lead-free PSCs by coupling the experimental Perovskite Database with SCAPS-1D physics-guided ML",
+      "research_question": "Does fusing calibrated SCAPS-1D physics features with the open experimental Perovskite Database via residual/multi-fidelity ML improve out-of-DOI prediction and explain lab-vs-simulation loss mechanisms for lead-free PSCs?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps | drift-diffusion",
+        "Experimental DB: perovskite database | nomad | experimental database | experimental dataset | literature dataset",
+        "Hybrid/Multi-Fidelity ML: multi-fidelity | delta learning | residual learning | transfer learning | physics-guided | physics-informed | hybrid machine learning",
+        "Lead-Free PSC: lead-free | tin perovskite | fasni3 | masni3 | bismuth | antimony | cs2agbibr6 | sn-based"
+      ],
+      "queries": [
+        "Perovskite Database SCAPS-1D machine learning lead-free",
+        "simulation-to-experiment gap drift-diffusion perovskite database machine learning",
+        "multi-fidelity delta learning SCAPS experimental perovskite solar cell",
+        "Perovskite Database lead-free machine learning GroupKFold DOI"
+      ]
+    },
+    {
+      "id": "TOPIC-3",
+      "title": "Fabrication-tolerant robust process-window optimization and symbolic design equations for lead-free PSCs using SCAPS-1D and ML",
+      "research_question": "How much manufacturing yield is lost at conventional knife-edge SCAPS-1D optima under realistic coating/doping tolerances, and can robust optimization (CVaR/yield) plus symbolic regression (PySR/SISSO) uncover compact process-window design rules?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps | drift-diffusion",
+        "Lead-Free Absorber: lead-free | fasni3 | cssn0.5ge0.5i3 | agbis2 | cs2agbibr6 | bazrs3 | tin perovskite | chalcogenide",
+        "Robust/Tolerance Optimization: fabrication tolerance | manufacturing tolerance | process window | process variation | cvar | yield optimization | robust optimization | uncertainty quantification | monte carlo tolerance",
+        "ML / Symbolic Regression: symbolic regression | pysr | sisso | bayesian optimization | surrogate model | machine learning"
+      ],
+      "queries": [
+        "SCAPS-1D fabrication tolerance manufacturing yield robust optimization machine learning perovskite",
+        "SCAPS-1D symbolic regression PySR SISSO perovskite solar cell",
+        "process window optimization uncertainty quantification perovskite solar cell machine learning",
+        "lead-free perovskite CVaR robust optimization SCAPS"
+      ]
+    },
+    {
+      "id": "TOPIC-4",
+      "title": "Spectrum- and illuminance-agnostic design of RoHS-compliant lead-free indoor photovoltaics using SCAPS-1D and ML",
+      "research_question": "How do optimal device architectures, band alignments, and shunt-resistance thresholds for wide-gap lead-free indoor PSCs shift across diverse indoor lamp spectra (warm/cool WLED, fluorescent, halogen) and dim-to-bright illuminance (50-1000 lux)?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps | drift-diffusion",
+        "Lead-Free Indoor Absorber: lead-free | cs2agbibr6 | cu2agbii6 | cs3sb2i9 | cs3bi2i9 | agbis2 | bioi | antimony | bismuth | double perovskite",
+        "Multi-Spectrum / Lux Indoor PV: indoor photovoltaic | indoor solar | indoor light | wled | fluorescent | lux | artificial light | low-light",
+        "ML Optimization: machine learning | xgboost | neural network | surrogate | multi-objective | pareto | nsga | bayesian optimization"
+      ],
+      "queries": [
+        "SCAPS-1D indoor photovoltaic machine learning lead-free perovskite",
+        "indoor perovskite solar cell LED fluorescent lux SCAPS-1D machine learning",
+        "Cs2AgBiBr6 Cu2AgBiI6 indoor photovoltaic SCAPS-1D optimization",
+        "indoor photovoltaic shunt resistance spectrum lux machine learning perovskite"
+      ]
+    },
+    {
+      "id": "TOPIC-5",
+      "title": "Optimizing all-lead-free 2T monolithic tandem solar cells under diurnal spectral and thermal variation using SCAPS-1D and ML",
+      "research_question": "How severely do diurnal air-mass spectral shifts and operating temperature variations degrade current matching in all-lead-free 2T tandems compared to static AM1.5G STC designs, and can ML surrogates optimize annual energy yield?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps | drift-diffusion",
+        "Lead-Free 2T Tandem: lead-free tandem | all-lead-free tandem | monolithic tandem | 2t tandem | two-terminal tandem | dual-absorber tandem | all-perovskite tandem",
+        "Diurnal / Spectral / Annual Yield: diurnal | annual energy yield | energy yield | spectral mismatch | air mass | real-world spectrum | outdoor spectrum | temperature coefficient",
+        "ML Surrogate / Pareto: machine learning | neural network | surrogate | pareto | multi-objective | bayesian optimization | nsga"
+      ],
+      "queries": [
+        "SCAPS-1D lead-free tandem annual energy yield spectral mismatch machine learning",
+        "2T perovskite tandem diurnal air mass temperature current matching SCAPS machine learning",
+        "all-perovskite tandem energy yield machine learning optimization",
+        "lead-free perovskite tandem SCAPS-1D machine learning"
+      ]
+    },
+    {
+      "id": "CONTROL-SATURATED",
+      "title": "[CONTROL] Standard SCAPS-1D forward parameter sweep + XGBoost/RF + SHAP on single-junction lead-free PSC",
+      "research_question": "Control check: Is standard forward SCAPS-1D + XGBoost/RF + SHAP optimization on a single lead-free perovskite already heavily saturated?",
+      "groups": [
+        "Simulator: scaps-1d | scaps 1d | scaps",
+        "Lead-Free PSC: lead-free | masni3 | ch3nh3sni3 | fasni3 | cssnbr3 | cs2agbibr6 | bazrs3",
+        "TreeML+SHAP: xgboost | random forest | catboost | lightgbm | shap"
+      ],
+      "queries": [
+        "SCAPS-1D lead-free perovskite XGBoost SHAP",
+        "SCAPS-1D MASnI3 random forest machine learning"
+      ]
+    }
+  ]
+}

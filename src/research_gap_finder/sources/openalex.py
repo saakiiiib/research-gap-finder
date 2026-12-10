@@ -1,4 +1,4 @@
-"""OpenAlex zero-API-key academic paper client (multi-disciplinary)."""
+"""OpenAlex zero-API-key academic paper client with pagination and type filtering."""
 
 from __future__ import annotations
 
@@ -9,6 +9,15 @@ from typing import Any
 from ..models import Paper
 from ..parsers.sections import clean_extracted_text
 from .base import http_get_json, normalize_doi
+
+_CANONICAL_TO_OPENALEX_TYPES: dict[str, list[str]] = {
+    "article": ["article"],
+    "review": ["review"],
+    "preprint": ["preprint"],
+    "proceedings": ["article", "proceedings-article"],
+    "book-chapter": ["book-chapter"],
+    "dissertation": ["dissertation"],
+}
 
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
@@ -25,6 +34,21 @@ def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
         return ""
     positions.sort(key=lambda pair: pair[0])
     return clean_extracted_text(" ".join(word for _, word in positions))
+
+
+def _normalize_openalex_doc_type(raw_type: str | None) -> str:
+    t = (raw_type or "").strip().lower()
+    if t in ("journal-article", "article"):
+        return "article"
+    if t in ("review", "review-article"):
+        return "review"
+    if t in ("preprint", "posted-content"):
+        return "preprint"
+    if "proceeding" in t:
+        return "proceedings"
+    if "book" in t:
+        return "book-chapter"
+    return t or "other"
 
 
 def _work_to_paper(work: dict[str, Any]) -> Paper | None:
@@ -46,16 +70,31 @@ def _work_to_paper(work: dict[str, Any]) -> Paper | None:
         year = None
 
     primary_loc = work.get("primary_location") or {}
-    source_obj = primary_loc.get("source") or {}
-    venue = (source_obj.get("display_name") or "").strip()
+    best_oa_loc = work.get("best_oa_location") or {}
+    all_locs = [primary_loc, best_oa_loc] + list(work.get("locations") or [])
+
+    venue = ""
+    for loc in all_locs:
+        source_obj = (loc or {}).get("source") or {}
+        cand_venue = (source_obj.get("display_name") or "").strip()
+        if cand_venue:
+            venue = cand_venue
+            break
 
     doi = normalize_doi(work.get("doi"))
     oa_info = work.get("open_access") or {}
-    pdf_url = primary_loc.get("pdf_url") or None
-    if not pdf_url and oa_info.get("oa_url") and str(oa_info["oa_url"]).lower().endswith(".pdf"):
-        pdf_url = oa_info["oa_url"]
+    pdf_url: str | None = None
+    for loc in all_locs:
+        cand_pdf = (loc or {}).get("pdf_url")
+        if cand_pdf and isinstance(cand_pdf, str) and cand_pdf.strip():
+            pdf_url = cand_pdf.strip()
+            break
+    if not pdf_url and oa_info.get("oa_url"):
+        oa_url_str = str(oa_info["oa_url"]).strip()
+        if oa_url_str.lower().endswith(".pdf") or "arxiv.org/pdf/" in oa_url_str.lower():
+            pdf_url = oa_url_str
 
-    landing_url = primary_loc.get("landing_page_url") or work.get("id")
+    landing_url = primary_loc.get("landing_page_url") or best_oa_loc.get("landing_page_url") or work.get("id")
     if doi and not landing_url:
         landing_url = f"https://doi.org/{doi}"
 
@@ -85,6 +124,7 @@ def _work_to_paper(work: dict[str, Any]) -> Paper | None:
         url=landing_url,
         pdf_url=pdf_url,
         source="openalex",
+        doc_type=_normalize_openalex_doc_type(work.get("type")),
         abstract=abstract,
         sections=sections,
         concepts=concepts[:10],
@@ -98,29 +138,62 @@ def search_openalex(
     limit: int = 20,
     year_from: int | None = None,
     year_to: int | None = None,
+    doc_types: list[str] | None = None,
+    max_pages: int = 5,
 ) -> list[Paper]:
-    """Search OpenAlex works for a topic query (no API key required)."""
-    per_page = max(1, min(limit, 100))
-    params: dict[str, str] = {
-        "search": query,
-        "per-page": str(per_page),
-        "sort": "relevance_score:desc",
-    }
-    filters: list[str] = ["type:article|preprint|book-chapter|dissertation"]
+    """Search OpenAlex works with automatic pagination and optional document-type filtering."""
+    if limit <= 0:
+        return []
+
+    oa_types: list[str] = []
+    if doc_types:
+        for dt in doc_types:
+            mapped = _CANONICAL_TO_OPENALEX_TYPES.get(dt.strip().lower(), [dt.strip().lower()])
+            for item in mapped:
+                if item and item not in oa_types:
+                    oa_types.append(item)
+    else:
+        oa_types = ["article", "review", "preprint", "book-chapter", "dissertation"]
+
+    filters: list[str] = []
+    if oa_types:
+        filters.append(f"type:{'|'.join(oa_types)}")
     if year_from is not None:
         filters.append(f"from_publication_date:{year_from}-01-01")
     if year_to is not None:
         filters.append(f"to_publication_date:{year_to}-12-31")
-    if filters:
-        params["filter"] = ",".join(filters)
 
-    url = f"https://api.openalex.org/works?{urllib.parse.urlencode(params)}"
-    payload = http_get_json(url)
     papers: list[Paper] = []
-    for work in payload.get("results") or []:
-        paper = _work_to_paper(work)
-        if paper:
-            papers.append(paper)
+    page_size = max(1, min(limit, 100))
+    page = 1
+
+    while len(papers) < limit and page <= max_pages:
+        remaining = limit - len(papers)
+        per_page = max(1, min(page_size, remaining))
+        params: dict[str, str] = {
+            "search": query,
+            "per-page": str(per_page),
+            "page": str(page),
+            "sort": "relevance_score:desc",
+        }
+        if filters:
+            params["filter"] = ",".join(filters)
+
+        url = f"https://api.openalex.org/works?{urllib.parse.urlencode(params)}"
+        payload = http_get_json(url)
+        results = payload.get("results") or []
+        if not results:
+            break
+        for work in results:
+            paper = _work_to_paper(work)
+            if paper:
+                papers.append(paper)
+                if len(papers) >= limit:
+                    break
+        if len(results) < per_page:
+            break
+        page += 1
+
     return papers[:limit]
 
 

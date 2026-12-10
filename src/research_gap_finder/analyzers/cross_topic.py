@@ -115,9 +115,21 @@ def compare_topic_reports(reports: list[GapReport]) -> CrossTopicReport:
             vecs_a = vecs[: len(exp_a)]
             vecs_b = vecs[len(exp_a) :]
 
+            def _ev_keys(g: GapItem) -> set[str]:
+                return {
+                    (e.paper_title or e.url or e.paper_id).strip().lower()
+                    for e in g.evidence
+                    if (e.paper_title or e.url or e.paper_id).strip()
+                }
+
             shared_pairs: list[tuple[float, GapItem, GapItem]] = []
             for i, ga in enumerate(exp_a):
+                keys_a = _ev_keys(ga)
                 for j, gb in enumerate(exp_b):
+                    keys_b = _ev_keys(gb)
+                    # Require independent paper backing rather than matching an overlapping paper to itself
+                    if keys_a and keys_b and keys_a == keys_b:
+                        continue
                     sim = cosine_similarity(vecs_a[i], vecs_b[j])
                     facet_boost = 0.08 if (ga.facet == gb.facet and ga.facet != "Domain-Specific / Methodological") else 0.0
                     combined = sim + facet_boost

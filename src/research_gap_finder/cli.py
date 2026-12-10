@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
 
 from . import __version__
-from .analyzers import compare_topic_reports, run_gap_pipeline
+from .analyzers import audit_candidates_novelty, compare_topic_reports, run_gap_pipeline
 from .models import Paper
 from .parsers import extract_pdf_text, pdf_backend_info, split_academic_sections
 from .parsers.sections import clean_extracted_text
+from .profiles import ResearchProfile, list_available_profiles, load_profile
 from .reporting import (
     load_gap_report_json,
     render_cross_topic_markdown,
     render_gap_report_markdown,
+    render_novelty_audit_markdown,
     save_cross_topic_json,
     save_gap_report_json,
+    save_novelty_audit_json,
 )
 from .sources import (
     DEFAULT_SOURCES,
@@ -26,16 +30,31 @@ from .sources import (
     download_pdf,
     fetch_arxiv_id,
     fetch_by_doi,
-    fetch_from_sources,
+    fetch_from_sources_detailed,
 )
-from .sources.base import http_get_bytes
+from .sources.base import deduplicate_papers, http_get_bytes
 from .workspace import Workspace, slugify_topic
 
 
 def _parse_csv(raw: str | None) -> list[str]:
     if not raw:
         return []
-    return [item.strip() for item in raw.split(",") if item.strip()]
+    sep = ";" if ";" in raw else ","
+    return [item.strip() for item in raw.split(sep) if item.strip()]
+
+
+def _normalize_queries_arg(raw_q: list[str] | str | None) -> list[str]:
+    if not raw_q:
+        return []
+    if isinstance(raw_q, str):
+        return [raw_q.strip()] if raw_q.strip() else []
+    return [q.strip() for q in raw_q if q and q.strip()]
+
+
+def _resolve_optional_profile(profile_ref: str | None, ws: Workspace) -> ResearchProfile | None:
+    if not profile_ref:
+        return None
+    return load_profile(profile_ref, workspace_root=ws.root)
 
 
 def _enrich_with_downloaded_pdfs(
@@ -76,8 +95,16 @@ def _enrich_with_downloaded_pdfs(
 
 
 def cmd_init(args: argparse.Namespace, ws: Workspace) -> int:
-    queries = args.query or None
+    queries = _normalize_queries_arg(args.query) or None
     sources = _parse_csv(args.sources) or None
+    doc_types = _parse_csv(args.doc_types) or None
+    if args.profile:
+        try:
+            _resolve_optional_profile(args.profile, ws)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
     config = ws.init_topic(
         slug_or_name=args.topic,
         name=args.name,
@@ -86,10 +113,14 @@ def cmd_init(args: argparse.Namespace, ws: Workspace) -> int:
         sources=sources,
         year_from=args.year_from,
         year_to=args.year_to,
+        doc_types=doc_types,
+        profile=args.profile,
         custom_methods=_parse_csv(args.methods),
         custom_contexts=_parse_csv(args.contexts),
     )
     print(f"Initialized topic '{config.slug}' at {ws.topic_dir(config.slug)}")
+    if config.profile:
+        print(f"  - Active optional profile: {config.profile}")
     print(f"  - Drop local PDFs/notes in: {ws.papers_dir(config.slug)}")
     print(f"  - Edit custom methods/contexts in: {ws.topic_config_path(config.slug)}")
     print(f"  - Run: rgf scan {config.slug}")
@@ -98,32 +129,40 @@ def cmd_init(args: argparse.Namespace, ws: Workspace) -> int:
 
 def cmd_fetch(args: argparse.Namespace, ws: Workspace) -> int:
     slug = slugify_topic(args.topic)
+    cli_queries = _normalize_queries_arg(args.query)
     if not ws.topic_config_path(slug).exists():
-        config = ws.init_topic(slug, queries=[args.query] if args.query else None)
+        config = ws.init_topic(slug, queries=cli_queries or None)
     else:
         config = ws.load_topic_config(slug)
 
-    queries = [args.query] if args.query else (config.queries or [config.name])
+    queries = cli_queries if cli_queries else (config.queries or [config.name])
     sources = _parse_csv(args.sources) or config.sources or DEFAULT_SOURCES
     year_from = args.year_from if args.year_from is not None else config.year_from
     year_to = args.year_to if args.year_to is not None else config.year_to
+    doc_types = _parse_csv(getattr(args, "doc_types", None)) or config.doc_types or None
+    exclude_terms = _parse_csv(getattr(args, "exclude", None)) or config.exclude_terms or None
 
     fetched_all: list[Paper] = []
     all_warnings: list[str] = []
+    search_records: list[dict] = []
 
     for q in queries:
         print(f"Fetching papers for '{slug}' | query='{q}' | sources={','.join(sources)} ...")
-        papers, warnings = fetch_from_sources(
+        papers, run_rec = fetch_from_sources_detailed(
             query=q,
             sources=sources,
             limit_per_source=args.limit,
             year_from=year_from,
             year_to=year_to,
+            doc_types=doc_types,
+            exclude_terms=exclude_terms,
         )
         fetched_all.extend(papers)
-        all_warnings.extend(warnings)
+        all_warnings.extend(run_rec.warnings)
+        search_records.append(run_rec.to_dict())
 
     merged = ws.save_fetched_papers(slug, fetched_all, merge=not args.replace)
+    ws.append_search_log(slug, search_records, replace=args.replace)
 
     if args.download_pdfs > 0:
         dl_count, dl_warnings = _enrich_with_downloaded_pdfs(ws, slug, merged, max_pdfs=args.download_pdfs)
@@ -132,7 +171,12 @@ def cmd_fetch(args: argparse.Namespace, ws: Workspace) -> int:
             ws.save_fetched_papers(slug, merged, merge=False)
             print(f"Enriched {dl_count} paper(s) with full-text open-access PDFs.")
 
-    print(f"Stored {len(merged)} unique fetched paper(s) in {ws.fetched_papers_path(slug)}")
+    ft_total = sum(1 for p in merged if p.has_full_text)
+    print(
+        f"Stored {len(merged)} unique fetched paper(s) ({ft_total} full-text, {len(merged) - ft_total} abstract-only) "
+        f"in {ws.fetched_papers_path(slug)}"
+    )
+    print(f"Logged {len(search_records)} search run(s) to {ws.search_log_path(slug)}")
     for w in all_warnings:
         print(f"  [warning] {w}", file=sys.stderr)
     return 0
@@ -201,6 +245,13 @@ def cmd_ingest(args: argparse.Namespace, ws: Workspace) -> int:
 def cmd_analyze(args: argparse.Namespace, ws: Workspace) -> int:
     slug = slugify_topic(args.topic)
     config = ws.load_topic_config(slug)
+    profile_ref = getattr(args, "profile", None) or config.profile
+    try:
+        profile = _resolve_optional_profile(profile_ref, ws)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
     papers, warnings = ws.load_all_topic_papers(slug, auto_ingest_local=True)
 
     if not papers:
@@ -210,11 +261,14 @@ def cmd_analyze(args: argparse.Namespace, ws: Workspace) -> int:
         )
         return 1
 
+    search_log = ws.load_search_log(slug)
     report = run_gap_pipeline(
         papers=papers,
         topic_slug=config.slug,
         topic_name=config.name,
         config=config,
+        profile=profile,
+        search_provenance=search_log,
     )
 
     md_path = ws.reports_dir(slug) / "gap-report.md"
@@ -225,15 +279,17 @@ def cmd_analyze(args: argparse.Namespace, ws: Workspace) -> int:
     print(
         f"Analyzed {report.stats.total_papers} paper(s) "
         f"({report.stats.full_text_papers} full-text, {report.stats.abstract_only_papers} abstract-only) "
-        f"-> surfaced {len(report.gaps)} research gap(s)."
+        f"-> surfaced {len(report.gaps)} candidate gap(s)."
     )
-    print(f"  Markdown report: {md_path}")
-    print(f"  JSON report:     {json_path}")
+    if profile:
+        print(f"  Optional profile: {profile.name}")
+    print(f"  Markdown report:  {md_path}")
+    print(f"  JSON report:      {json_path}")
 
     if report.gaps:
-        print("\nTop 5 Research Gaps:")
+        print("\nTop 5 Candidate Gaps:")
         for gap in report.gaps[:5]:
-            print(f"  [{gap.gap_id}] ({gap.severity_score:.1f} | {gap.confidence}) {gap.title}")
+            print(f"  [{gap.gap_id}] ({gap.status} | {gap.evidence_basis} | conf={gap.confidence}) {gap.title}")
 
     for w in warnings:
         print(f"  [warning] {w}", file=sys.stderr)
@@ -242,14 +298,24 @@ def cmd_analyze(args: argparse.Namespace, ws: Workspace) -> int:
 
 def cmd_scan(args: argparse.Namespace, ws: Workspace) -> int:
     slug = slugify_topic(args.topic)
-    if not ws.topic_config_path(slug).exists():
+    cli_queries = _normalize_queries_arg(args.query)
+    if args.profile:
+        try:
+            _resolve_optional_profile(args.profile, ws)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+    if not ws.topic_config_path(slug).exists() or args.methods or args.contexts or args.name or args.profile or args.doc_types:
         ws.init_topic(
             slug_or_name=slug,
             name=args.name,
-            queries=[args.query] if args.query else None,
+            queries=cli_queries or None,
             sources=_parse_csv(args.sources) or None,
             year_from=args.year_from,
             year_to=args.year_to,
+            doc_types=_parse_csv(args.doc_types) or None,
+            profile=args.profile,
             custom_methods=_parse_csv(args.methods),
             custom_contexts=_parse_csv(args.contexts),
         )
@@ -259,6 +325,96 @@ def cmd_scan(args: argparse.Namespace, ws: Workspace) -> int:
         if fetch_rc != 0:
             return fetch_rc
     return cmd_analyze(args, ws)
+
+
+def cmd_novelty(args: argparse.Namespace, ws: Workspace) -> int:
+    try:
+        profile = _resolve_optional_profile(args.profile, ws)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    candidates_spec: list[dict] = []
+    if args.spec:
+        spec_path = Path(args.spec)
+        raw_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        if isinstance(raw_spec, dict) and "candidates" in raw_spec:
+            candidates_spec.extend(raw_spec["candidates"])
+        elif isinstance(raw_spec, list):
+            candidates_spec.extend(raw_spec)
+        else:
+            print("Invalid --spec JSON: expected a list of candidates or {'candidates': [...]}.", file=sys.stderr)
+            return 1
+
+    if args.group:
+        if len(args.group) < 2:
+            print("Provide at least two --group arguments when auditing a CLI candidate.", file=sys.stderr)
+            return 1
+        candidates_spec.append(
+            {
+                "id": "CLI-01",
+                "title": args.title or "CLI Candidate Topic",
+                "groups": list(args.group),
+                "queries": _normalize_queries_arg(args.query),
+            }
+        )
+
+    if not candidates_spec:
+        print("Provide either `--spec candidates.json` or `--title \"...\" --group \"...\" --group \"...\"`.", file=sys.stderr)
+        return 1
+
+    topic_slugs: list[str] = []
+    if args.all_topics:
+        topic_slugs = [t["slug"] for t in ws.list_topics()]
+    elif args.topic:
+        topic_slugs = [slugify_topic(t) for t in args.topic]
+
+    base_papers: list[Paper] = []
+    warnings: list[str] = []
+    for slug in topic_slugs:
+        if ws.topic_config_path(slug).exists():
+            tp, tw = ws.load_all_topic_papers(slug, auto_ingest_local=True)
+            base_papers.extend(tp)
+            warnings.extend(tw)
+    base_papers = deduplicate_papers(base_papers)
+
+    sources = _parse_csv(args.sources) or list(DEFAULT_SOURCES)
+    doc_types = _parse_csv(args.doc_types) or None
+    report = audit_candidates_novelty(
+        candidates_spec=candidates_spec,
+        base_papers=base_papers,
+        topics_included=topic_slugs,
+        live_fetch=not args.offline,
+        sources=sources,
+        limit_per_query=args.limit,
+        year_from=args.year_from,
+        year_to=args.year_to,
+        doc_types=doc_types,
+        profile=profile,
+    )
+    report.warnings = warnings + report.warnings
+
+    ws.comparisons_dir.mkdir(parents=True, exist_ok=True)
+    stem = args.output or "novelty-audit"
+    md_path = ws.comparisons_dir / f"{stem}.md"
+    json_path = ws.comparisons_dir / f"{stem}.json"
+
+    md_path.write_text(render_novelty_audit_markdown(report), encoding="utf-8")
+    save_novelty_audit_json(report, json_path)
+
+    print(f"Audited {len(report.candidates)} candidate topic(s) -> saved evidence-grounded overlap report:")
+    for cand in report.candidates:
+        print(
+            f"  [{cand.candidate_id}] {cand.status:<20} "
+            f"(conf={cand.evidence_confidence:<6} | direct={cand.exact_collision_count} | "
+            f"mention_only={cand.mention_only_collision_count} | partial={cand.near_neighbor_count}) "
+            f"{cand.title}"
+        )
+    print(f"  Markdown report: {md_path}")
+    print(f"  JSON report:     {json_path}")
+    for w in report.warnings[:8]:
+        print(f"  [warning] {w}", file=sys.stderr)
+    return 0
 
 
 def cmd_compare(args: argparse.Namespace, ws: Workspace) -> int:
@@ -274,11 +430,19 @@ def cmd_compare(args: argparse.Namespace, ws: Workspace) -> int:
             reports.append(load_gap_report_json(report_json))
         else:
             config = ws.load_topic_config(slug)
+            profile = _resolve_optional_profile(config.profile, ws) if config.profile else None
             papers, _ = ws.load_all_topic_papers(slug, auto_ingest_local=True)
             if not papers:
                 print(f"Topic '{slug}' has no papers to compare.", file=sys.stderr)
                 return 1
-            rep = run_gap_pipeline(papers, config.slug, config.name, config=config)
+            rep = run_gap_pipeline(
+                papers,
+                config.slug,
+                config.name,
+                config=config,
+                profile=profile,
+                search_provenance=ws.load_search_log(slug),
+            )
             save_gap_report_json(rep, report_json)
             (ws.reports_dir(slug) / "gap-report.md").write_text(render_gap_report_markdown(rep), encoding="utf-8")
             reports.append(rep)
@@ -312,6 +476,18 @@ def cmd_list(args: argparse.Namespace, ws: Workspace) -> int:
     return 0
 
 
+def cmd_profiles(args: argparse.Namespace, ws: Workspace) -> int:
+    profiles = list_available_profiles(workspace_root=ws.root)
+    if not profiles:
+        print("No optional domain profiles found in profiles/. Core research-gap-finder runs discipline-agnostically without a profile.")
+        return 0
+    print(f"{'PROFILE':<20} {'DESCRIPTION'}")
+    print("-" * 74)
+    for p in profiles:
+        print(f"{p['name']:<20} {p['description']}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, ws: Workspace) -> int:
     print(f"research-gap-finder v{__version__}")
     print(f"Python:      {sys.version.split()[0]}")
@@ -321,6 +497,8 @@ def cmd_doctor(args: argparse.Namespace, ws: Workspace) -> int:
         f"PDF backend: preferred={pdf_info['preferred']} "
         f"(pypdf={pdf_info['pypdf']}, pdftotext={pdf_info['pdftotext']}, pdfinfo={pdf_info['pdfinfo']})"
     )
+    profs = [p["name"] for p in list_available_profiles(workspace_root=ws.root)]
+    print(f"Profiles:    {', '.join(profs) if profs else 'none'}")
 
     if args.check_apis:
         print("\nChecking zero-API-key academic endpoints:")
@@ -341,7 +519,7 @@ def cmd_doctor(args: argparse.Namespace, ws: Workspace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rgf",
-        description="Zero-API-key research-gap-only scanner and structured collaborative workspace.",
+        description="Zero-API-key, evidence-grounded research-gap scanner and structured collaborative workspace.",
     )
     parser.add_argument(
         "--workspace",
@@ -362,18 +540,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--sources", help=f"Comma-separated sources ({','.join(SOURCE_REGISTRY)})")
     p_init.add_argument("--year-from", type=int, help="Minimum publication year")
     p_init.add_argument("--year-to", type=int, help="Maximum publication year")
-    p_init.add_argument("--methods", help="Comma-separated custom methods for coverage matrix")
-    p_init.add_argument("--contexts", help="Comma-separated custom contexts/datasets for coverage matrix")
+    p_init.add_argument("--doc-types", help="Comma-separated document types (e.g. article,preprint,review)")
+    p_init.add_argument("--profile", help="Optional domain research profile name or JSON path (e.g. photovoltaics)")
+    p_init.add_argument("--methods", help="Comma- or semicolon-separated custom methods (supports 'Label: alias1 | alias2')")
+    p_init.add_argument("--contexts", help="Comma- or semicolon-separated custom contexts (supports 'Label: alias1 | alias2')")
     p_init.set_defaults(func=cmd_init)
 
     # fetch
     p_fetch = sub.add_parser("fetch", help="Fetch papers from free academic APIs into topics/<slug>/fetched/")
     p_fetch.add_argument("topic", help="Topic slug")
-    p_fetch.add_argument("--query", help="Override query (defaults to queries in topic.json)")
+    p_fetch.add_argument("--query", action="append", help="Override query (repeatable; defaults to queries in topic.json)")
     p_fetch.add_argument("--sources", help=f"Comma-separated sources (default: {','.join(DEFAULT_SOURCES)})")
-    p_fetch.add_argument("--limit", type=int, default=15, help="Max papers per source (default: 15)")
+    p_fetch.add_argument("--limit", type=int, default=15, help="Max papers per source (supports pagination; default: 15)")
     p_fetch.add_argument("--year-from", type=int, help="Filter publications from year")
     p_fetch.add_argument("--year-to", type=int, help="Filter publications up to year")
+    p_fetch.add_argument("--doc-types", help="Comma-separated document types (e.g. article,preprint,review)")
+    p_fetch.add_argument("--exclude", help="Comma-separated terms to exclude from fetched results")
     p_fetch.add_argument("--download-pdfs", type=int, default=0, help="Download & parse up to N open-access PDFs for full-text gap mining")
     p_fetch.add_argument("--replace", action="store_true", help="Replace existing fetched papers instead of merging")
     p_fetch.set_defaults(func=cmd_fetch)
@@ -394,20 +576,24 @@ def build_parser() -> argparse.ArgumentParser:
     # analyze
     p_analyze = sub.add_parser("analyze", help="Run all zero-API-key gap analyzers and generate Markdown + JSON reports")
     p_analyze.add_argument("topic", help="Topic slug")
+    p_analyze.add_argument("--profile", help="Optional domain research profile name or JSON path")
     p_analyze.set_defaults(func=cmd_analyze)
 
     # scan (one-shot)
     p_scan = sub.add_parser("scan", help="One-shot init + fetch + ingest local papers + analyze gaps")
     p_scan.add_argument("topic", help="Topic slug")
     p_scan.add_argument("--name", help="Human-readable topic title (used if initializing)")
-    p_scan.add_argument("--query", help="Search query")
+    p_scan.add_argument("--query", action="append", help="Search query (repeatable)")
     p_scan.add_argument("--sources", help=f"Comma-separated sources (default: {','.join(DEFAULT_SOURCES)})")
     p_scan.add_argument("--limit", type=int, default=15, help="Max papers per source (default: 15)")
     p_scan.add_argument("--year-from", type=int, help="Minimum publication year")
     p_scan.add_argument("--year-to", type=int, help="Maximum publication year")
+    p_scan.add_argument("--doc-types", help="Comma-separated document types (e.g. article,preprint,review)")
+    p_scan.add_argument("--exclude", help="Comma-separated terms to exclude from fetched results")
+    p_scan.add_argument("--profile", help="Optional domain research profile name or JSON path")
     p_scan.add_argument("--download-pdfs", type=int, default=0, help="Download & parse up to N open-access PDFs")
-    p_scan.add_argument("--methods", help="Comma-separated custom methods")
-    p_scan.add_argument("--contexts", help="Comma-separated custom contexts/datasets")
+    p_scan.add_argument("--methods", help="Comma- or semicolon-separated custom methods (supports 'Label: alias1 | alias2')")
+    p_scan.add_argument("--contexts", help="Comma- or semicolon-separated custom contexts (supports 'Label: alias1 | alias2')")
     p_scan.add_argument("--replace", action="store_true", help="Replace existing fetched corpus")
     p_scan.add_argument("--offline", action="store_true", help="Skip API fetch; analyze only local & cached papers")
     p_scan.set_defaults(func=cmd_scan)
@@ -419,12 +605,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_compare.add_argument("--reanalyze", action="store_true", help="Re-run single-topic pipelines before comparing")
     p_compare.set_defaults(func=cmd_compare)
 
-    # list
+    # novelty (evidence-grounded overlap & gap-status audit)
+    p_novelty = sub.add_parser("novelty", help="Audit candidate research topics for direct, mention-only, and partial overlaps")
+    p_novelty.add_argument("--title", help="Candidate topic title (when using --group flags)")
+    p_novelty.add_argument("--group", action="append", help="Required concept group 'Label: alias1 | alias2' (repeatable, >=2)")
+    p_novelty.add_argument("--query", action="append", help="Extra targeted API query for the CLI candidate (repeatable)")
+    p_novelty.add_argument("--spec", help="Path to JSON file listing multiple candidate topics to batch-audit")
+    p_novelty.add_argument("--topic", action="append", help="Include cached papers from workspace topic slug (repeatable)")
+    p_novelty.add_argument("--all-topics", action="store_true", help="Include cached papers across all workspace topics")
+    p_novelty.add_argument("--sources", help=f"Comma-separated APIs for live check (default: {','.join(DEFAULT_SOURCES)})")
+    p_novelty.add_argument("--limit", type=int, default=15, help="Max papers per query per source (default: 15)")
+    p_novelty.add_argument("--year-from", type=int, help="Minimum publication year")
+    p_novelty.add_argument("--year-to", type=int, help="Maximum publication year")
+    p_novelty.add_argument("--doc-types", help="Comma-separated document types (e.g. article,preprint)")
+    p_novelty.add_argument("--profile", help="Optional domain research profile name or JSON path")
+    p_novelty.add_argument("--offline", action="store_true", help="Audit against cached workspace topics only without live API calls")
+    p_novelty.add_argument("--output", help="Output filename stem under comparisons/ (default: novelty-audit)")
+    p_novelty.set_defaults(func=cmd_novelty)
+
+    # list & profiles
     p_list = sub.add_parser("list", help="List tracked topics and gap counts")
     p_list.set_defaults(func=cmd_list)
 
+    p_profiles = sub.add_parser("profiles", help="List optional domain research profiles")
+    p_profiles.set_defaults(func=cmd_profiles)
+
     # doctor
-    p_doc = sub.add_parser("doctor", help="Check Python, PDF parser backends, and optional API reachability")
+    p_doc = sub.add_parser("doctor", help="Check Python, PDF parser backends, profiles, and optional API reachability")
     p_doc.add_argument("--check-apis", action="store_true", help="Probe OpenAlex, arXiv, and Crossref connectivity")
     p_doc.set_defaults(func=cmd_doctor)
 

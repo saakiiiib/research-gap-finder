@@ -1,0 +1,65 @@
+{
+  "name": "photovoltaics",
+  "description": "Optional research profile for photovoltaic, perovskite solar cell, SCAPS-1D drift-diffusion simulation, and solar-device ML literature.",
+  "custom_methods": [
+    "Drift-Diffusion (SCAPS-1D): scaps-1d | scaps 1d | scaps | drift-diffusion | simsalabim | setfos | silvaco | comsol",
+    "Tree Ensembles / SHAP: xgboost | random forest | catboost | lightgbm | gradient boosting | shap",
+    "Probabilistic / Invertible ML: invertible neural | normalizing flow | cinn | bayesian neural | variational autoencoder | cvae",
+    "Multi-Fidelity / Delta-ML: multi-fidelity | delta learning | residual learning | transfer learning | domain adaptation",
+    "Robust / Tolerance Optimization: cvar | conditional value-at-risk | process window | fabrication tolerance | robust optimization | yield optimization",
+    "Symbolic Regression: symbolic regression | pysr | sisso | closed-form equation"
+  ],
+  "custom_contexts": [
+    "Lead-Free Sn Perovskite: fasni3 | masni3 | ch3nh3sni3 | cssni3 | cssn0.5ge0.5i3 | cssnbr3 | tin perovskite | sn-based perovskite",
+    "Lead-Free Bi/Sb/Chalcogenide: cs2agbibr6 | cu2agbii6 | agbis2 | cs3sb2i9 | cs3bi2i9 | bazrs3 | double perovskite | chalcogenide perovskite",
+    "AC Electrical Spectroscopy: impedance spectroscopy | nyquist | admittance spectroscopy | capacitance-frequency | mott-schottky | c-v | c-f | dltc",
+    "Indoor / Low-Light PV: indoor photovoltaic | indoor solar | ipv | wled | lux | fluorescent | artificial light | iot",
+    "Monolithic 2T Tandem: 2t tandem | monolithic tandem | two-terminal tandem | current matching | all-perovskite tandem",
+    "Experimental Device Calibration: fabricated device | measured j-v | external quantum efficiency | eqe | perovskite database | experimental calibration"
+  ],
+  "facet_keywords": {
+    "Device Physics & Operational Stability": [
+      "recombination",
+      "defect",
+      "trap density",
+      "interface",
+      "band alignment",
+      "band offset",
+      "degradation",
+      "hysteresis",
+      "ion migration",
+      "impedance",
+      "admittance",
+      "self-doping",
+      "tin oxidation",
+      "parasitic",
+      "shunt resistance",
+      "current matching",
+      "thermal stability",
+      "moisture"
+    ]
+  },
+  "rigor_patterns": {
+    "pv_physical_limits": {
+      "label": "PV Experimental Calibration & Physical Limit Checks (SQ / Radiative / Auger)",
+      "pattern": "\\b(?:experimental\\s+(?:validation|calibration|verification|reference|benchmark|device)|calibrated\\s+(?:against|with)\\s+experimental|shockley-?queisser|radiative\\s+(?:recombination|limit)|auger\\s+recombination|detailed\\s+balance|measured\\s+j-?v|external\\s+quantum\\s+efficiency|eqe\\b|fabricated\\s+(?:device|solar\\s+cell))\\b",
+      "requires_full_text": true
+    }
+  },
+  "complementary_axes": [
+    {
+      "dominant": "Drift-Diffusion (SCAPS-1D)",
+      "neglected": "Experimental Device Calibration",
+      "rationale": "Heavy reliance on drift-diffusion numerical simulations without explicit calibration against fabricated experimental J-V/EQE devices"
+    }
+  ],
+  "synonym_groups": {
+    "scaps-1d": ["SCAPS-1D", "SCAPS 1D", "SCAPS", "drift-diffusion simulation"],
+    "fasni3": ["FASnI3", "HC(NH2)2SnI3", "formamidinium tin iodide"],
+    "masni3": ["MASnI3", "CH3NH3SnI3", "methylammonium tin iodide"],
+    "cs2agbibr6": ["Cs2AgBiBr6", "cesium silver bismuth bromide", "lead-free double perovskite"],
+    "agbis2": ["AgBiS2", "silver bismuth sulfide"],
+    "bazrs3": ["BaZrS3", "barium zirconium sulfide", "chalcogenide perovskite"],
+    "impedance": ["impedance spectroscopy", "EIS", "Nyquist", "admittance spectroscopy", "Mott-Schottky"]
+  }
+}

@@ -10,13 +10,29 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .. import __version__
 from ..models import Paper
+from ..normalize import normalize_title_for_dedup
 
-DEFAULT_USER_AGENT = "research-gap-finder/0.1 (+https://github.com/saakiiiib/research-gap-finder; mailto:research-gap-finder@users.noreply.github.com)"
+DEFAULT_USER_AGENT = (
+    f"research-gap-finder/{__version__} "
+    "(+https://github.com/saakiiiib/research-gap-finder; mailto:research-gap-finder@users.noreply.github.com)"
+)
 
 
 class SourceFetchError(RuntimeError):
     """Raised when an upstream academic API fails."""
+
+
+def _parse_retry_after(exc: urllib.error.HTTPError, default_seconds: float) -> float:
+    """Parse numeric Retry-After header safely, bounded to avoid hanging requests."""
+    raw = exc.headers.get("Retry-After") if exc.headers else None
+    if raw:
+        try:
+            return min(max(float(raw.strip()), 0.5), 5.0)
+        except ValueError:
+            pass
+    return default_seconds
 
 
 def http_get_bytes(
@@ -25,7 +41,7 @@ def http_get_bytes(
     retries: int = 2,
     headers: dict[str, str] | None = None,
 ) -> bytes:
-    """Perform a polite GET request with light retry/backoff on transient failures."""
+    """Perform a polite GET request with Retry-After / exponential backoff on transient failures."""
     req_headers = {"User-Agent": DEFAULT_USER_AGENT}
     if headers:
         req_headers.update(headers)
@@ -39,13 +55,12 @@ def http_get_bytes(
         except urllib.error.HTTPError as exc:
             last_err = exc
             if exc.code == 429:
-                # Rate limited; brief backoff on first try, then surface clearly
                 if attempt < retries:
-                    time.sleep(1.5 * (attempt + 1))
+                    time.sleep(_parse_retry_after(exc, 1.5 * (attempt + 1)))
                     continue
                 raise SourceFetchError(f"HTTP 429 rate-limited by {url}") from exc
             if 500 <= exc.code < 600 and attempt < retries:
-                time.sleep(1.0 * (attempt + 1))
+                time.sleep(_parse_retry_after(exc, 1.0 * (attempt + 1)))
                 continue
             raise SourceFetchError(f"HTTP {exc.code} from {url}: {exc.reason}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -82,6 +97,7 @@ def normalize_doi(doi: str | None) -> str | None:
         return None
     cleaned = doi.strip()
     cleaned = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^doi:\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = cleaned.strip().rstrip(".,);")
     return cleaned.lower() or None
 
@@ -98,12 +114,11 @@ def normalize_arxiv_id(arxiv_id: str | None) -> str | None:
 
 
 def _norm_title_key(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (title or "").lower())
+    return normalize_title_for_dedup(title)
 
 
 def _merge_paper_pair(primary: Paper, secondary: Paper) -> Paper:
     """Merge metadata from `secondary` into `primary`, preferring richer text/metadata."""
-    # Prefer the record that actually has full text, or longer abstract
     if secondary.has_full_text and not primary.has_full_text:
         primary, secondary = secondary, primary
     elif not primary.has_full_text and not secondary.has_full_text:
@@ -116,6 +131,8 @@ def _merge_paper_pair(primary: Paper, secondary: Paper) -> Paper:
         primary.year = secondary.year
     if not primary.venue and secondary.venue:
         primary.venue = secondary.venue
+    if not primary.doc_type and secondary.doc_type:
+        primary.doc_type = secondary.doc_type
     if not primary.doi and secondary.doi:
         primary.doi = secondary.doi
     if not primary.arxiv_id and secondary.arxiv_id:
@@ -144,7 +161,7 @@ def _merge_paper_pair(primary: Paper, secondary: Paper) -> Paper:
 
 
 def deduplicate_papers(papers: list[Paper]) -> list[Paper]:
-    """Deduplicate papers across APIs and local files by DOI, arXiv ID, or title."""
+    """Deduplicate papers across APIs and local files by DOI, arXiv ID, or normalized title."""
     deduped: list[Paper] = []
     by_doi: dict[str, int] = {}
     by_arxiv: dict[str, int] = {}
@@ -166,7 +183,6 @@ def deduplicate_papers(papers: list[Paper]) -> list[Paper]:
         if match_idx is not None:
             merged = _merge_paper_pair(deduped[match_idx], paper)
             deduped[match_idx] = merged
-            # Register any newly acquired identifiers
             m_doi = normalize_doi(merged.doi)
             m_arxiv = normalize_arxiv_id(merged.arxiv_id)
             m_title = _norm_title_key(merged.title)

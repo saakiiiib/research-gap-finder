@@ -6,6 +6,8 @@ import math
 import re
 from collections import Counter
 
+from ..normalize import normalize_scientific_text
+
 # Abbreviations that should not trigger sentence boundaries
 _ABBREV_RE = re.compile(
     r"\b(?:et\s+al|e\.g|i\.e|vs|etc|fig|figs|eq|eqs|sec|secs|tab|ref|refs|dr|prof|mr|ms|mrs|no|vol|pp|st|cf|approx)\.",
@@ -13,6 +15,29 @@ _ABBREV_RE = re.compile(
 )
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\[\"'])")
 _WORD_RE = re.compile(r"[a-z][a-z0-9\-]{2,}")
+
+# Signals indicating a sentence is discussing prior/background literature rather than the paper's own method
+_BACKGROUND_MENTION_RE = re.compile(
+    r"(?:"
+    r"\b(?:prior|previous|earlier|existing|other|recent)\s+(?:work|works|studies|research|authors?|papers?|reviews?|literature)\b|"
+    r"\b(?:in\s+the\s+literature|literature\s+review|reviewed\s+by|as\s+reviewed\s+in|has\s+been\s+(?:widely|extensively|previously)\s+(?:studied|reviewed|explored|reported))|"
+    r"\b(?:for\s+example|e\.g\.,|such\s+as|including\s+applications?\s+in|applications?\s+ranging\s+from)\b|"
+    r"\bet\s+al\.|"
+    r"\[\d+(?:\s*[-,\u2013]\s*\d+)*\]"
+    r")",
+    re.IGNORECASE,
+)
+
+# Signals indicating the sentence is describing the paper's own active contribution/method
+_ACTIVE_USAGE_RE = re.compile(
+    r"\b(?:"
+    r"(?:we|this\s+(?:study|paper|work|article|research)|our\s+(?:study|work|model|method|framework|approach|simulation|analysis|dataset|design))\s+"
+    r"(?:use|used|using|apply|applied|employ|employed|train|trained|develop|developed|propose|proposed|simulate|simulated|optimize|optimized|evaluate|evaluated|investigate|investigated|perform|performed|conduct|conducted|combine|combined|integrate|integrated|build|built|design|designed|demonstrate|demonstrated|introduce|introduced)|"
+    r"is\s+(?:simulated|modeled|modelled|trained|optimized|evaluated|investigated|performed|conducted)\s+(?:using|via|with|in|through)|"
+    r"are\s+(?:simulated|modeled|modelled|trained|optimized|evaluated|investigated|performed|conducted)\s+(?:using|via|with|in|through)"
+    r")\b",
+    re.IGNORECASE,
+)
 
 STOPWORDS: frozenset[str] = frozenset(
     {
@@ -50,6 +75,7 @@ STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
+# General, discipline-agnostic academic gap facets (domain-specific facets belong in optional profiles)
 FACET_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     (
         "Generalization & Domain Transfer",
@@ -94,11 +120,19 @@ FACET_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
+def is_background_citation_sentence(sentence: str) -> bool:
+    """Return True if a sentence reads as a literature-background mention rather than the paper's own method."""
+    if not sentence:
+        return False
+    if _ACTIVE_USAGE_RE.search(sentence):
+        return False
+    return bool(_BACKGROUND_MENTION_RE.search(sentence))
+
+
 def split_sentences(text: str) -> list[str]:
     """Split academic text into clean sentences while preserving abbreviations."""
     if not text or not text.strip():
         return []
-    # Protect common academic abbreviations and decimal numbers
     protected = _ABBREV_RE.sub(lambda m: m.group(0).replace(".", "<DOT>"), text)
     protected = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", protected)
     protected = re.sub(r"\b([A-Z])\.(\s+[A-Z]\.)", r"\1<DOT>\2", protected)
@@ -110,7 +144,6 @@ def split_sentences(text: str) -> list[str]:
             continue
         for chunk in _SENT_SPLIT_RE.split(flat):
             restored = chunk.replace("<DOT>", ".").strip()
-            # Filter out tiny fragments, bare citations, or malformed table rows
             if len(restored) < 35 or len(restored) > 900:
                 continue
             alpha_ratio = sum(ch.isalpha() for ch in restored) / max(len(restored), 1)
@@ -143,13 +176,13 @@ _DISPLAY_EXTRA_STOPWORDS: frozenset[str] = frozenset(
 
 def tokenize_content(text: str, extra_stopwords: set[str] | None = None) -> list[str]:
     """Extract informative lowercase content tokens for similarity and clustering."""
+    norm = normalize_scientific_text(text).lower()
     sw = STOPWORDS if not extra_stopwords else STOPWORDS | extra_stopwords
     tokens: list[str] = []
-    for tok in _WORD_RE.findall(text.lower()):
+    for tok in _WORD_RE.findall(norm):
         cleaned = tok.strip("-")
         if len(cleaned) < 3 or cleaned in sw:
             continue
-        # Light stemming for plural/verb consolidation without mangling common words
         if cleaned not in _NO_STEM_WORDS:
             if cleaned.endswith("ies") and len(cleaned) > 5:
                 cleaned = cleaned[:-3] + "y"
@@ -200,13 +233,22 @@ def cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> float
     return sum(val * vec_b.get(term, 0.0) for term, val in vec_a.items())
 
 
-def classify_gap_facet(text: str) -> str:
-    """Assign the best-matching research gap facet based on text cues."""
-    lowered = text.lower()
+def classify_gap_facet(
+    text: str,
+    extra_facets: dict[str, list[str]] | None = None,
+) -> str:
+    """Assign the best-matching research gap facet based on core + optional profile cues."""
+    lowered = normalize_scientific_text(text).lower()
     best_facet = "Domain-Specific / Methodological"
     best_hits = 0
-    for facet, keywords in FACET_KEYWORDS:
-        hits = sum(1 for kw in keywords if kw in lowered)
+
+    candidates: list[tuple[str, tuple[str, ...] | list[str]]] = list(FACET_KEYWORDS)
+    if extra_facets:
+        for facet_name, kws in extra_facets.items():
+            candidates.append((facet_name, kws))
+
+    for facet, keywords in candidates:
+        hits = sum(1 for kw in keywords if kw.lower() in lowered)
         if hits > best_hits:
             best_hits = hits
             best_facet = facet
@@ -218,9 +260,10 @@ def top_shared_terms(texts: list[str], limit: int = 4) -> list[str]:
     sw = STOPWORDS | _DISPLAY_EXTRA_STOPWORDS
     counts: Counter[str] = Counter()
     for txt in texts:
+        norm = normalize_scientific_text(txt).lower()
         words = {
             w.strip("-")
-            for w in _WORD_RE.findall(txt.lower())
+            for w in _WORD_RE.findall(norm)
             if len(w.strip("-")) >= 4 and w.strip("-") not in sw and not w.isdigit()
         }
         counts.update(words)
